@@ -16,8 +16,6 @@ use super::envelope::{Pin, PK65};
 use super::value::{self, Params};
 use super::{Error, ADDRESS};
 
-/// Longest Corona group key a config may pin: 1 MiB.
-pub const MAX_CORONA_KEY: usize = 1 << 20;
 /// Most attesters a config may pin, which bounds the gas of a credit.
 pub const MAX_ATTESTERS: usize = 64;
 const PK_WORDS: usize = PK65 / 32;
@@ -44,8 +42,8 @@ pub struct Config {
     pub network_id: u32,
     pub a_chain: [u8; 32],
     pub generation: u64,
-    /// The A-chain's Corona group key, canonical wire form. Pinned for the Go
-    /// nodes that verify the lane; this crate stores it and cannot use it.
+    /// The A-chain's Corona group key. This crate has no Ringtail verifier, so
+    /// it must be empty: [`verify`](Self::verify) fails closed on any other.
     pub corona_group_key: Vec<u8>,
     pub corona_key_era: u64,
     /// ML-DSA-65 public keys of the A-chain signers.
@@ -63,7 +61,10 @@ impl Config {
         let n = self.attesters.len();
         if self.chain_id == 0
             || self.a_chain == [0u8; 32]
-            || self.corona_group_key.len() > MAX_CORONA_KEY
+            // This crate has no Ringtail verifier. A pinned Corona key would let
+            // a Go node accept envelopes this node refuses, so it is refused at
+            // configure time rather than forking at the first Corona-signed mint.
+            || !self.corona_group_key.is_empty()
             || n == 0
             || n > MAX_ATTESTERS
             || self.attesters.iter().any(|k| k.len() != PK65)
