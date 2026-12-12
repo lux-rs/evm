@@ -23,6 +23,8 @@ pub const GAS_VERIFY_MLDSA: u64 = 3000;
 /// The flat, worst-case price of an attested entry point: the state writes and
 /// a quorum of up to the most attesters a config may pin.
 pub const GAS_ATTESTED: u64 = 60_000 + super::store::MAX_ATTESTERS as u64 * GAS_VERIFY_MLDSA;
+/// Verifying the old quorum and rewriting a whole signer set.
+pub const GAS_HANDOFF: u64 = 4_000_000;
 /// The price of a view.
 pub const GAS_VIEW: u64 = 2_000;
 
@@ -78,6 +80,7 @@ pub fn run<H: Host>(h: &mut H, input: &[u8], gas: u64, read_only: bool) -> Outco
         selector::PARAMS => params(h, data, gas),
         selector::APPLY_PARAMS => apply_params(h, data, gas, read_only),
         selector::APPLY_ANCHOR => apply_anchor(h, data, gas, read_only),
+        selector::APPLY_ATTESTERS => apply_attesters(h, data, gas, read_only),
         selector::ERA_MINTED => era_minted(h, data, gas),
         _ => fail(gas, Error::UnknownSelector),
     }
@@ -91,6 +94,7 @@ pub fn required_gas(input: &[u8]) -> u64 {
     match u32::from_be_bytes([input[0], input[1], input[2], input[3]]) {
         selector::VERIFY_MLDSA => GAS_VERIFY_MLDSA,
         selector::MINT | selector::APPLY_PARAMS | selector::APPLY_ANCHOR => GAS_ATTESTED,
+        selector::APPLY_ATTESTERS => GAS_HANDOFF,
         _ => GAS_VIEW,
     }
 }
@@ -190,6 +194,10 @@ fn mint_inner<H: Host>(h: &mut H, input: &[u8], now: u64) -> Result<Vec<u8>, Err
     {
         return Err(Error::ScheduleViolation);
     }
+    // An era's epoch count is fixed the first time the chain sees it, and must
+    // be one the DAO voted: a quorum cannot pick a count of 1 to compress the
+    // clock bound.
+    fix_era_epochs(&mut s, rec.era, rec.era_epochs, &p)?;
     // The epoch must have ended by the chain's own schedule.
     if now < value::earliest_epoch_end(p.genesis_start, rec.era, rec.epoch, rec.era_epochs) {
         return Err(Error::ScheduleViolation);
@@ -457,4 +465,78 @@ fn claimed<H: Host>(h: &mut H, input: &[u8], gas: u64) -> Outcome {
     let mut out = vec![0u8; 32];
     out[31] = u8::from(Store(h).claimed(&id));
     done(rem, out)
+}
+
+/// Enforce the era's epoch count and record it on first sight. It runs before
+/// any state change of its mint; a refused mint reverts the whole call.
+fn fix_era_epochs<L: Ledger>(
+    s: &mut Store<'_, L>,
+    era: u32,
+    n: u32,
+    issued: &value::Params,
+) -> Result<(), Error> {
+    let k = slot_of("era.epochs", &[&u64::from(era).to_be_bytes()]);
+    let cur = s.get_u64(k);
+    if cur != 0 {
+        return if u64::from(n) == cur {
+            Ok(())
+        } else {
+            Err(Error::ScheduleViolation)
+        };
+    }
+    let first = s.params(1).unwrap_or(value::Params::zero());
+    if era == 0 {
+        if n != first.era_epochs {
+            return Err(Error::ScheduleViolation);
+        }
+    } else {
+        let prev = s.get_u64(slot_of("era.epochs", &[&u64::from(era - 1).to_be_bytes()]));
+        if n != issued.era_epochs && n != first.era_epochs && u64::from(n) != prev {
+            return Err(Error::ScheduleViolation);
+        }
+    }
+    s.set_u64(k, u64::from(n));
+    Ok(())
+}
+
+/// `applyAttesters(envelope)`: rotate the pinned A-chain signer set. The
+/// envelope must verify under the CURRENT set, carry a handoff for this chain
+/// and name generation current + 1 with a valid next set, so a rotation can
+/// neither skip a generation nor be replayed. A handoff that carries a Corona
+/// key is refused: this crate has no Ringtail verifier.
+fn apply_attesters<H: Host>(h: &mut H, input: &[u8], gas: u64, read_only: bool) -> Outcome {
+    if read_only {
+        return fail(gas, Error::ReadOnly);
+    }
+    if gas < GAS_HANDOFF {
+        return fail(0, Error::OutOfGas);
+    }
+    let rem = gas - GAS_HANDOFF;
+    let r = (|| {
+        let mut s = Store(h);
+        let (cfg, payload) = open(&mut s, input)?;
+        let ho = value::Handoff::unmarshal(&payload).map_err(|_| Error::BadEnvelope)?;
+        if ho.chain_id != cfg.chain_id {
+            return Err(Error::WrongChain);
+        }
+        if ho.generation != cfg.pin.generation.wrapping_add(1) {
+            return Err(Error::Generation);
+        }
+        ho.validate().map_err(|_| Error::Handoff)?;
+        if !ho.corona_key.is_empty() {
+            return Err(Error::Handoff);
+        }
+        s.put_signers(
+            ho.generation,
+            ho.threshold,
+            &ho.attesters,
+            &ho.corona_key,
+            ho.key_era,
+        );
+        Ok(Vec::new())
+    })();
+    Outcome {
+        result: r,
+        gas: rem,
+    }
 }

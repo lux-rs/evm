@@ -374,6 +374,96 @@ impl Record {
     }
 }
 
+/// Size of one ML-DSA-65 attester key.
+pub const MLDSA65_PK: usize = 1952;
+/// Most attesters a signer set may pin.
+pub const MAX_ATTESTERS: usize = 64;
+/// Most bytes of a pinned Corona group key.
+pub const MAX_CORONA_KEY_BYTES: usize = 1 << 20;
+const HANDOFF_HEADER: usize = 1 + 8 + 8 + 4 + 8 + 2 + 4;
+/// A handoff never shares a length with a fixed-size payload.
+pub const MIN_HANDOFF_SIZE: usize = 1024;
+
+/// The signer-set rotation the A-chain's CURRENT set signs for one chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handoff {
+    pub chain_id: u64,
+    pub generation: u64,
+    pub threshold: u32,
+    pub key_era: u64,
+    pub attesters: Vec<Vec<u8>>,
+    pub corona_key: Vec<u8>,
+}
+
+/// `poai: malformed or invalid attester handoff`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandoffError;
+
+impl Handoff {
+    /// Strict decode: known version, exact length, nothing trailing. It does
+    /// not validate.
+    pub fn unmarshal(b: &[u8]) -> Result<Self, HandoffError> {
+        if b.len() < HANDOFF_HEADER || b[0] != VERSION {
+            return Err(HandoffError);
+        }
+        let n = usize::from(u16::from_be_bytes([b[29], b[30]]));
+        let cl = be32(&b[31..]) as usize;
+        if n > MAX_ATTESTERS
+            || cl > MAX_CORONA_KEY_BYTES
+            || b.len() != HANDOFF_HEADER + n * MLDSA65_PK + cl
+        {
+            return Err(HandoffError);
+        }
+        let mut o = HANDOFF_HEADER;
+        let mut attesters = Vec::with_capacity(n);
+        for _ in 0..n {
+            attesters.push(b[o..o + MLDSA65_PK].to_vec());
+            o += MLDSA65_PK;
+        }
+        Ok(Self {
+            chain_id: be64(&b[1..]),
+            generation: be64(&b[9..]),
+            threshold: be32(&b[17..]),
+            key_era: be64(&b[21..]),
+            attesters,
+            corona_key: b[o..].to_vec(),
+        })
+    }
+
+    /// The rules a config applies: at most 64 distinct 1952-byte keys with a
+    /// threshold above two thirds, or a Corona key, or both.
+    pub fn validate(&self) -> Result<(), HandoffError> {
+        let n = self.attesters.len() as u64;
+        if self.chain_id == 0
+            || self.generation == 0
+            || n > MAX_ATTESTERS as u64
+            || self.corona_key.len() > MAX_CORONA_KEY_BYTES
+            || (n == 0 && self.corona_key.is_empty())
+        {
+            return Err(HandoffError);
+        }
+        if n > 0 {
+            if u64::from(self.threshold) > n || u64::from(self.threshold) * 3 <= n * 2 {
+                return Err(HandoffError);
+            }
+        } else if self.threshold != 0 {
+            return Err(HandoffError);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for k in &self.attesters {
+            if k.len() != MLDSA65_PK || !seen.insert(k) {
+                return Err(HandoffError);
+            }
+        }
+        if HANDOFF_HEADER + self.attesters.len() * MLDSA65_PK + self.corona_key.len()
+            < MIN_HANDOFF_SIZE
+        {
+            return Err(HandoffError);
+        }
+        Ok(())
+    }
+}
+
 /// The soonest epoch `epoch` of era `era` can have ended, from nothing but the
 /// immutable genesis start and the governance bounds: no attestation mints a
 /// future epoch.

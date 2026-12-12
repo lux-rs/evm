@@ -41,6 +41,7 @@ pub mod selector {
     pub const APPLY_PARAMS: u32 = 0x0b00_0000;
     pub const APPLY_ANCHOR: u32 = 0x0c00_0000;
     pub const ERA_MINTED: u32 = 0x0d00_0000;
+    pub const APPLY_ATTESTERS: u32 = 0x0e00_0000;
 }
 
 /// Why a call was refused. Each variant is one error `luxfi/precompile/ai`
@@ -69,6 +70,8 @@ pub enum Error {
     InvalidPublicKeySize,
     InvalidSignatureSize,
     UnknownSelector,
+    Generation,
+    Handoff,
 }
 
 impl Error {
@@ -97,6 +100,8 @@ impl Error {
             Error::InvalidPublicKeySize => "ErrInvalidPublicKeySize",
             Error::InvalidSignatureSize => "ErrInvalidSignatureSize",
             Error::UnknownSelector => "ErrUnknownSelector",
+            Error::Generation => "ErrGeneration",
+            Error::Handoff => "ErrHandoff",
         }
     }
 }
