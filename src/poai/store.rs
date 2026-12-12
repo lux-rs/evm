@@ -51,6 +51,8 @@ pub struct Config {
     pub threshold: u32,
     pub asset: Asset,
     pub genesis_start: u64,
+    /// The attested epoch-1 parameters; `None` seeds the HIP-0001 defaults.
+    pub params: Option<Params>,
 }
 
 impl Config {
@@ -59,7 +61,14 @@ impl Config {
     /// it is refused at start instead.
     pub fn verify(&self) -> Result<(), Error> {
         let n = self.attesters.len();
+        // Duplicate keys would let one signer fill a quorum twice over.
+        let distinct = self
+            .attesters
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
         if self.chain_id == 0
+            || distinct != n
             || self.a_chain == [0u8; 32]
             // This crate has no Ringtail verifier. A pinned Corona key would let
             // a Go node accept envelopes this node refuses, so it is refused at
@@ -75,14 +84,29 @@ impl Config {
         {
             return Err(Error::Config);
         }
-        if let Asset::Erc20 { token, .. } = &self.asset {
-            if token.is_zero() {
+        if let Asset::Erc20 {
+            token,
+            balance_slot,
+            supply_slot,
+        } = &self.asset
+        {
+            if token.is_zero() || balance_slot == supply_slot {
                 return Err(Error::Config);
             }
         }
-        Params::default_at(self.genesis_start)
-            .validate()
-            .map_err(|_| Error::Config)
+        self.genesis_params().map(|_| ())
+    }
+
+    /// The epoch-1 set this config seeds: the attested record when given,
+    /// otherwise the HIP-0001 defaults. Either way in bounds, for this start.
+    pub fn genesis_params(&self) -> Result<Params, Error> {
+        let p = match &self.params {
+            None => Params::default_at(self.genesis_start),
+            Some(p) if p.epoch == 1 && p.genesis_start == self.genesis_start => *p,
+            Some(_) => return Err(Error::Config),
+        };
+        p.validate().map_err(|_| Error::Config)?;
+        Ok(p)
     }
 }
 
@@ -301,14 +325,21 @@ pub struct Active {
 /// parameters, and can never retarget the chain id.
 pub fn configure<L: Ledger>(ledger: &mut L, c: &Config) -> Result<(), Error> {
     c.verify()?;
+    let gp = c.genesis_params()?;
     let mut s = Store(ledger);
     let prev = s.get_u64(slot("cfg.chain", &[]));
     if prev != 0 && prev != c.chain_id {
         return Err(Error::Config);
     }
+    // A config that names its epoch-1 params may not contradict what is held.
+    if let (Some(cur), Some(_)) = (s.params(1), &c.params) {
+        if cur.marshal() != gp.marshal() {
+            return Err(Error::Config);
+        }
+    }
     s.put_config(c);
     if s.epoch() == 0 {
-        s.put_params(&Params::default_at(c.genesis_start));
+        s.put_params(&gp);
     }
     Ok(())
 }

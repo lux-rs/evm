@@ -1943,10 +1943,11 @@ mod tests {
             threshold: u("threshold") as u32,
             asset: poai::Asset::Native,
             genesis_start: u("genesisStart"),
+            params: None,
         };
         let (mut world, _parent, env, _) = chain();
         let env = Env {
-            timestamp: 5000,
+            timestamp: v["steps"][1]["call"]["timestamp"].as_u64().unwrap(),
             activations: vec![Activation {
                 address: poai::ADDRESS,
                 at: 0,
