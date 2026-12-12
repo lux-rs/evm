@@ -39,6 +39,7 @@ use revm::{DatabaseCommit as _, MainContext};
 
 use crate::fee;
 use crate::header;
+use crate::poai;
 use crate::precompile::{self, Activation};
 use crate::root;
 use crate::rules::{Chain, WARP};
@@ -73,6 +74,8 @@ pub struct Env {
     pub blob: fee::Blob,
     /// The stateful precompiles the chain turns on, and when.
     pub activations: Vec<Activation>,
+    /// What the chain says to Proof-of-AI when it turns on (`aiMiningConfig`).
+    pub poai: Option<poai::Config>,
     /// `allowFeeRecipients`: a builder may name its own coinbase.
     pub allow_fee_recipients: bool,
     /// The coinbase. A builder's is its fee recipient where the chain allows
@@ -191,7 +194,7 @@ impl Env {
     pub fn refused(&self) -> Vec<Address> {
         self.actives()
             .into_iter()
-            .filter(|a| !precompile::MODULES.iter().any(|m| &m.address == a))
+            .filter(|a| !precompile::MODULES.iter().any(|m| &m.address == a) && *a != poai::ADDRESS)
             .collect()
     }
 
@@ -595,6 +598,16 @@ impl Built {
     }
 }
 
+/// Turn Proof-of-AI on: write the config the chain named, and on the first
+/// activation the HIP-0001 default parameters.
+fn activate_poai(world: &mut World, config: Option<&poai::Config>) -> Result<(), Invalid> {
+    let c = config.ok_or_else(|| {
+        Invalid::Unrun("aiMiningConfig is on but carries no configuration".into())
+    })?;
+    poai::configure(&mut poai::WorldLedger(world), c)
+        .map_err(|e| Invalid::Unrun(format!("aiMiningConfig: {e}")))
+}
+
 /// What a block does before its first transaction, in the order Go's
 /// `Process` does it (core/state_processor.go:84-114): the activation marker of
 /// every precompile whose time the transition from `parent` crosses
@@ -610,6 +623,9 @@ pub fn begin(world: &mut World, env: &Env, parent: &header::Lux) -> Result<(), I
     for a in &env.activations {
         if a.crossed(Some(parent.header.timestamp), env.timestamp) {
             precompile::mark(world, a.address);
+            if a.address == poai::ADDRESS {
+                activate_poai(world, env.poai.as_ref())?;
+            }
         }
     }
     let Some(root) = env.parent_beacon_root else {
@@ -1263,6 +1279,7 @@ mod tests {
         let sig = sign(tx.signature_hash());
         let tx = TxEnvelope::Eip1559(tx.into_signed(sig));
         let at = |t: u64| Env {
+            poai: None,
             activations: vec![Activation {
                 address: WARP,
                 at: t,
@@ -1298,6 +1315,7 @@ mod tests {
         let (mut world, _parent, env, _) = chain();
         let dex = precompile::ALWAYS_ON[0].address;
         let at = |t: u64| Env {
+            poai: None,
             activations: vec![Activation {
                 address: dex,
                 at: t,
@@ -1318,6 +1336,7 @@ mod tests {
         let (mut world, parent, env, _) = chain();
         let dex = precompile::ALWAYS_ON[0].address;
         let at = |t: u64| Env {
+            poai: None,
             activations: vec![Activation {
                 address: dex,
                 at: t,
@@ -1837,6 +1856,7 @@ mod tests {
         let (world, parent, env, _) = chain();
         let dex = precompile::ALWAYS_ON[0].address;
         let on = Env {
+            poai: None,
             activations: vec![Activation {
                 address: dex,
                 at: env.timestamp,
@@ -1890,6 +1910,92 @@ mod tests {
         assert!(plain.is_err(), "a plain transaction to it");
     }
 
+    /// The conformance vector `mint_native_happy`, through revm: a real
+    /// transaction calls the precompile with the signed envelopes, and a second
+    /// `mint` of the same claim reverts and credits nobody.
+    #[test]
+    fn a_signed_record_credits_once_through_the_evm() {
+        use alloy_consensus::Receipt;
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/vectors/poai.json")).expect("json");
+        let v = file["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "mint_native_happy")
+            .unwrap();
+        let input = |i: usize| {
+            let s = v["steps"][i]["call"]["input"].as_str().unwrap();
+            Bytes::from(alloy_primitives::hex::decode(s).unwrap())
+        };
+        let c = &v["config"]["aiMiningConfig"];
+        let u = |k: &str| c[k].as_u64().unwrap();
+        let hex =
+            |x: &serde_json::Value| alloy_primitives::hex::decode(x.as_str().unwrap()).unwrap();
+        let cfg = poai::Config {
+            chain_id: u("chainId"),
+            network_id: u("networkId") as u32,
+            a_chain: hex(&c["aChainId"]).try_into().unwrap(),
+            generation: u("generation"),
+            corona_group_key: Vec::new(),
+            corona_key_era: 0,
+            attesters: c["attesters"].as_array().unwrap().iter().map(hex).collect(),
+            threshold: u("threshold") as u32,
+            asset: poai::Asset::Native,
+            genesis_start: u("genesisStart"),
+        };
+        let (mut world, _parent, env, _) = chain();
+        let env = Env {
+            timestamp: 5000,
+            activations: vec![Activation {
+                address: poai::ADDRESS,
+                at: 0,
+            }],
+            poai: Some(cfg.clone()),
+            ..env
+        };
+        poai::configure(&mut poai::WorldLedger(&mut world), &cfg).expect("configures");
+        let send = |world: &mut World, nonce: u64, data: Bytes| {
+            let tx = TxLegacy {
+                chain_id: Some(env.chain_id),
+                nonce,
+                gas_price: 30_000_000_000,
+                gas_limit: 2_000_000,
+                to: TxKind::Call(poai::ADDRESS),
+                input: data,
+                ..Default::default()
+            };
+            let sig = sign(tx.signature_hash());
+            let tx = TxEnvelope::Legacy(tx.into_signed(sig));
+            apply(world, &env, 0, &tx, who()).expect("applies").receipt
+        };
+        let status = |r: &ReceiptEnvelope| match r {
+            ReceiptEnvelope::Legacy(r) => {
+                let r: &Receipt = &r.receipt;
+                r.status.coerce_status()
+            }
+            _ => unreachable!(),
+        };
+        let user = address!("aa01000000000000000000000000000000000000");
+        let provider = address!("bb01000000000000000000000000000000000000");
+        assert!(status(&send(&mut world, 0, input(0))), "applyAnchor");
+        assert!(status(&send(&mut world, 1, input(1))), "mint");
+        assert_eq!(world.balance(&user), U256::from(7_000_000_000_000_000u64));
+        assert_eq!(
+            world.balance(&provider),
+            U256::from(3_000_000_000_000_000u64)
+        );
+        assert!(
+            !status(&send(&mut world, 2, input(1))),
+            "the same claim twice reverts"
+        );
+        assert_eq!(world.balance(&user), U256::from(7_000_000_000_000_000u64));
+        assert_eq!(
+            world.balance(&provider),
+            U256::from(3_000_000_000_000_000u64)
+        );
+    }
+
     #[test]
     fn bls_answers_only_once_turned_on() {
         // STATICCALL(gas, 0x0b, 0, 256, 0, 0); return RETURNDATASIZE.
@@ -1906,6 +2012,7 @@ mod tests {
         );
         let g1_add = address!("000000000000000000000000000000000000000b");
         let on = Env {
+            poai: None,
             activations: vec![Activation {
                 address: g1_add,
                 at: 0,
