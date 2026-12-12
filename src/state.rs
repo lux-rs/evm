@@ -402,7 +402,10 @@ mod tests {
         // account built through `root` directly must agree.
         assert_eq!(
             w.root(),
-            root::state([(A, root::account(0, U256::from(1u64), root::EMPTY, KECCAK_EMPTY))])
+            root::state([(
+                A,
+                root::account(0, U256::from(1u64), root::EMPTY, KECCAK_EMPTY)
+            )])
         );
     }
 
@@ -418,7 +421,11 @@ mod tests {
         );
         untouched.status = AccountStatus::empty();
         w.commit(EvmState::from_iter([(A, untouched)]));
-        assert_eq!(w.root(), root::EMPTY, "nothing was touched, nothing changed");
+        assert_eq!(
+            w.root(),
+            root::EMPTY,
+            "nothing was touched, nothing changed"
+        );
     }
 
     #[test]
@@ -437,7 +444,10 @@ mod tests {
             EvmStorageSlot::new_changed(StorageValue::ZERO, StorageValue::from(7u64), 0),
         );
         w.commit(EvmState::from_iter([(A, acct.clone())]));
-        assert_eq!(w.storage(&A, StorageKey::from(1u64)), StorageValue::from(7u64));
+        assert_eq!(
+            w.storage(&A, StorageKey::from(1u64)),
+            StorageValue::from(7u64)
+        );
         let with_slot = w.root();
 
         // Now write zero to it. The slot must leave the trie entirely, so the
@@ -495,7 +505,10 @@ mod tests {
             EvmStorageSlot::new_changed(StorageValue::ZERO, StorageValue::from(9u64), 0),
         );
         w.commit(EvmState::from_iter([(A, first)]));
-        assert_eq!(w.storage(&A, StorageKey::from(1u64)), StorageValue::from(9u64));
+        assert_eq!(
+            w.storage(&A, StorageKey::from(1u64)),
+            StorageValue::from(9u64)
+        );
 
         let created = touched(
             AccountInfo {
@@ -519,7 +532,10 @@ mod tests {
             w.remember(n, B256::with_last_byte(n as u8));
         }
         let mut db = w.clone();
-        assert_eq!(db.block_hash(299).expect("infallible"), B256::with_last_byte(43));
+        assert_eq!(
+            db.block_hash(299).expect("infallible"),
+            B256::with_last_byte(43)
+        );
         assert_eq!(
             db.block_hash(0).expect("infallible"),
             B256::ZERO,
