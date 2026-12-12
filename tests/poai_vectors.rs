@@ -2,7 +2,7 @@
 // See the file LICENSE for licensing terms.
 
 //! The shared Proof-of-AI conformance vectors, vendored from
-//! `luxfi/precompile` v0.19.25 `poai/testdata/vectors.json`. The Go precompile
+//! `luxfi/precompile` v0.19.26 `poai/testdata/vectors.json`. The Go precompile
 //! owns the file; this suite runs the same inputs and requires the same state
 //! diff, the same return bytes, the same gas and the same logs.
 
@@ -14,7 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const FILE: &str = include_str!("vectors/poai.json");
-const PINNED: &str = "bf8fb00fde76cffb03171f6c615d2c65f15439151c0bc81208b16e6ebda29fda";
+const PINNED: &str = "b32632a0cf6b44a3a3941719aa72c33b73e24ea55fe8cdb8fbf359acdf3d88ec";
 
 #[derive(Clone, Default)]
 struct Account {

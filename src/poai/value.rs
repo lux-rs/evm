@@ -34,6 +34,9 @@ pub const MAX_CLAIM_TTL: u64 = 30 * 24 * 3600;
 pub const MIN_ERA_EPOCHS: u32 = 1;
 pub const MAX_ERA_EPOCHS: u32 = 4096;
 
+/// Epochs in a default era: one a day over four 365.25-day years.
+pub const DAY_EPOCHS: u32 = 1461;
+
 const ONE_AI: u128 = 1_000_000_000_000_000_000;
 
 /// The emission pool, which is the whole supply: 1T $AI. No premine.
@@ -105,16 +108,16 @@ impl Params {
         }
     }
 
-    /// HIP-0001: ceiling 0.01 $AI per request, 70/30, 4-year eras of 48 epochs.
+    /// HIP-0001: ceiling 1 $AI per request, 70/30, 4-year eras of 1461 daily epochs.
     pub fn default_at(genesis_start: u64) -> Self {
         Self {
             epoch: 1,
-            ceiling: U256::from(10_000_000_000_000_000u64),
+            ceiling: max_ceiling(),
             quality_min: 0,
             user_bps: 7000,
             provider_bps: 3000,
             era_seconds: 126_230_400,
-            era_epochs: 48,
+            era_epochs: DAY_EPOCHS,
             claim_ttl: 7 * 24 * 3600,
             genesis_start,
         }
@@ -444,7 +447,7 @@ mod tests {
 
     fn record() -> Record {
         let p = Params::default_at(0);
-        let budget = epoch_budget(0, 48);
+        let budget = epoch_budget(0, DAY_EPOCHS);
         let g = payout(&budget, &p.ceiling, 1, 80, 80);
         Record {
             claim_id: [1; 32],
@@ -455,7 +458,7 @@ mod tests {
             requests: 1,
             era: 0,
             epoch: 0,
-            era_epochs: 48,
+            era_epochs: DAY_EPOCHS,
             work: 80,
             epoch_work: 80,
             epoch_budget: budget,
@@ -473,8 +476,8 @@ mod tests {
         let r = record();
         assert_eq!(Record::unmarshal(&r.marshal()), Ok(r));
         assert_eq!(r.check(&Params::default_at(0)), Ok(()));
-        // The per-request ceiling binds: one request earns at most 0.01 $AI.
-        assert_eq!(r.gross, U256::from(10_000_000_000_000_000u64));
+        // The per-request ceiling binds: one request earns at most 1 $AI.
+        assert_eq!(r.gross, max_ceiling());
         let mut bad = r;
         bad.gross += U256::from(1);
         assert_eq!(bad.check(&Params::default_at(0)), Err(Error::RecordFields));
