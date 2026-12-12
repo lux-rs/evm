@@ -371,6 +371,18 @@ impl Record {
     }
 }
 
+/// The soonest epoch `epoch` of era `era` can have ended, from nothing but the
+/// immutable genesis start and the governance bounds: no attestation mints a
+/// future epoch.
+pub fn earliest_epoch_end(genesis_start: u64, era: u32, epoch: u32, era_epochs: u32) -> u64 {
+    if era_epochs == 0 {
+        return u64::MAX;
+    }
+    genesis_start
+        .wrapping_add(u64::from(era).wrapping_mul(MIN_ERA_SECONDS))
+        .wrapping_add((u64::from(epoch) + 1).wrapping_mul(MIN_ERA_SECONDS) / u64::from(era_epochs))
+}
+
 /// What the A-chain tells a chain once it has accepted that chain's genesis
 /// emission anchor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -190,6 +190,10 @@ fn mint_inner<H: Host>(h: &mut H, input: &[u8], now: u64) -> Result<Vec<u8>, Err
     {
         return Err(Error::ScheduleViolation);
     }
+    // The epoch must have ended by the chain's own schedule.
+    if now < value::earliest_epoch_end(p.genesis_start, rec.era, rec.epoch, rec.era_epochs) {
+        return Err(Error::ScheduleViolation);
+    }
     rec.check(&p).map_err(|_| Error::ScheduleViolation)?;
     if rec.user == [0u8; 20] || rec.provider == [0u8; 20] {
         return Err(Error::Recipient);
@@ -283,7 +287,24 @@ fn credit<H: Host>(h: &mut H, cfg: &Active, to: Address, amount: U256) -> Result
         cfg.token,
         B256::from(U256::from(cfg.supply_slot)),
         amount,
-    )
+    )?;
+    // ERC-20 `Transfer(0x0, to, amount)` from the token, so indexers see the mint.
+    h.log(Log {
+        address: cfg.token,
+        data: LogData::new_unchecked(
+            vec![
+                transfer_topic(),
+                B256::ZERO,
+                B256::left_padding_from(to.as_slice()),
+            ],
+            amount.to_be_bytes::<32>().to_vec().into(),
+        ),
+    });
+    Ok(())
+}
+
+fn transfer_topic() -> B256 {
+    B256::from(value::keccak(b"Transfer(address,address,uint256)"))
 }
 
 fn add_at<H: Host>(h: &mut H, token: Address, k: B256, amount: U256) -> Result<(), Error> {
@@ -370,9 +391,10 @@ fn apply_anchor<H: Host>(h: &mut H, input: &[u8], gas: u64, read_only: bool) -> 
         if a.seq_floor < s.get_u64(slot_of("anchor.floor", &[])) {
             return Err(Error::VoidedGeneration);
         }
-        // The replayed epochs only grow: a later generation cannot reopen one.
-        if u64::from(a.era) == s.get_u64(slot_of("anchor.era", &[]))
-            && u64::from(a.replay_epochs) < s.get_u64(slot_of("anchor.replay", &[]))
+        // The replayed era is fixed by the first anchor and its epochs only grow.
+        if s.get_u64(slot_of("anchor.gen", &[])) != 0
+            && (u64::from(a.era) != s.get_u64(slot_of("anchor.era", &[]))
+                || u64::from(a.replay_epochs) < s.get_u64(slot_of("anchor.replay", &[])))
         {
             return Err(Error::VoidedGeneration);
         }
