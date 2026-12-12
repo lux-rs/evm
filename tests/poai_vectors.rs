@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 const FILE: &str = include_str!("vectors/poai.json");
 const ATTESTERS: &str = include_str!("vectors/attesters.json");
 const ATTESTERS_PINNED: &str = "c2cad2749e817be75e7fc8da2d04042abe81858ce94ff40ecc551a4729e01ccf";
-const PINNED: &str = "2437bad353f58505605cef20176cbcb4887266b203ca2ccecc7ef4f25cb86942";
+const PINNED: &str = "3ddb3d154a894b3a1db29791b8f5cf5838adf44be53b704227c79fea9cfeff55";
 
 #[derive(Clone, Default)]
 struct Account {
