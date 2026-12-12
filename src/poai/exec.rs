@@ -502,8 +502,8 @@ fn fix_era_epochs<L: Ledger>(
 /// `applyAttesters(envelope)`: rotate the pinned A-chain signer set. The
 /// envelope must verify under the CURRENT set, carry a handoff for this chain
 /// and name generation current + 1 with a valid next set, so a rotation can
-/// neither skip a generation nor be replayed. A handoff that carries a Corona
-/// key is refused: this crate has no Ringtail verifier.
+/// neither skip a generation nor be replayed. A handoff never carries a Corona
+/// key: Go refuses one too, so every implementation agrees on every handoff.
 fn apply_attesters<H: Host>(h: &mut H, input: &[u8], gas: u64, read_only: bool) -> Outcome {
     if read_only {
         return fail(gas, Error::ReadOnly);
@@ -523,9 +523,6 @@ fn apply_attesters<H: Host>(h: &mut H, input: &[u8], gas: u64, read_only: bool) 
             return Err(Error::Generation);
         }
         ho.validate().map_err(|_| Error::Handoff)?;
-        if !ho.corona_key.is_empty() {
-            return Err(Error::Handoff);
-        }
         s.put_signers(
             ho.generation,
             ho.threshold,

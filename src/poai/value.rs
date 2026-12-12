@@ -376,8 +376,9 @@ impl Record {
 
 /// Size of one ML-DSA-65 attester key.
 pub const MLDSA65_PK: usize = 1952;
-/// Most attesters a signer set may pin.
-pub const MAX_ATTESTERS: usize = 64;
+/// Most attesters a signer set may pin: the largest handoff (31 keys, 60,547
+/// bytes) plus its 21-signature quorum stays under the transaction cap.
+pub const MAX_ATTESTERS: usize = 31;
 /// Most bytes of a pinned Corona group key.
 pub const MAX_CORONA_KEY_BYTES: usize = 1 << 20;
 const HANDOFF_HEADER: usize = 1 + 8 + 8 + 4 + 8 + 2 + 4;
@@ -430,23 +431,19 @@ impl Handoff {
         })
     }
 
-    /// The rules a config applies: at most 64 distinct 1952-byte keys with a
-    /// threshold above two thirds, or a Corona key, or both.
+    /// 1..=31 distinct 1952-byte keys and a threshold from `quorum(n)` to `n`.
+    /// A handoff carries ML-DSA-65 attesters only: the Corona field stays on the
+    /// wire, reserved, and must be empty, so every implementation agrees.
     pub fn validate(&self) -> Result<(), HandoffError> {
-        let n = self.attesters.len() as u64;
+        let n = self.attesters.len();
         if self.chain_id == 0
             || self.generation == 0
-            || n > MAX_ATTESTERS as u64
-            || self.corona_key.len() > MAX_CORONA_KEY_BYTES
-            || (n == 0 && self.corona_key.is_empty())
+            || n == 0
+            || n > MAX_ATTESTERS
+            || !self.corona_key.is_empty()
+            || self.threshold < quorum(n)
+            || self.threshold as usize > n
         {
-            return Err(HandoffError);
-        }
-        if n > 0 {
-            if u64::from(self.threshold) > n || u64::from(self.threshold) * 3 <= n * 2 {
-                return Err(HandoffError);
-            }
-        } else if self.threshold != 0 {
             return Err(HandoffError);
         }
         let mut seen = std::collections::HashSet::new();
@@ -455,13 +452,16 @@ impl Handoff {
                 return Err(HandoffError);
             }
         }
-        if HANDOFF_HEADER + self.attesters.len() * MLDSA65_PK + self.corona_key.len()
-            < MIN_HANDOFF_SIZE
-        {
+        if HANDOFF_HEADER + n * MLDSA65_PK < MIN_HANDOFF_SIZE {
             return Err(HandoffError);
         }
         Ok(())
     }
+}
+
+/// The least threshold that exceeds two thirds of `n` signers: `floor(2n/3)+1`.
+pub fn quorum(n: usize) -> u32 {
+    (2 * n / 3 + 1) as u32
 }
 
 /// The soonest epoch `epoch` of era `era` can have ended, from nothing but the

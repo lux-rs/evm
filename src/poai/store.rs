@@ -16,8 +16,9 @@ use super::envelope::{Pin, PK65};
 use super::value::{self, Params};
 use super::{Error, ADDRESS};
 
-/// Most attesters a config may pin, which bounds the gas of a credit.
-pub const MAX_ATTESTERS: usize = 64;
+/// Most attesters a config or handoff may pin. 31 is what fits: the largest
+/// handoff plus the quorum that must sign it stays under the transaction cap.
+pub const MAX_ATTESTERS: usize = super::value::MAX_ATTESTERS;
 const PK_WORDS: usize = PK65 / 32;
 
 /// Where the chain's $AI lives.
