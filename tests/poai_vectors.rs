@@ -305,3 +305,21 @@ fn claim_replay_is_retired_for_any_input_and_mode() {
         poai::exec::GAS_REPLAY
     );
 }
+
+/// Go no longer pins this in the shared vectors (a chain with no PoAI state runs
+/// the legacy module there), so the Rust port pins its own: a mint on a chain
+/// with no PoAI config is refused ErrNotConfigured for 153,000 gas.
+#[test]
+fn a_mint_on_an_unconfigured_chain_is_not_configured() {
+    let mut chain = Chain::default();
+    let out = poai::run(
+        &mut chain,
+        Address::ZERO,
+        &hex::decode("0700000001").unwrap(),
+        10_000_000,
+        false,
+    );
+    assert_eq!(out.result, Err(poai::Error::NotConfigured));
+    assert_eq!(10_000_000 - out.gas, 153_000);
+    assert!(chain.accounts.is_empty() && chain.logs.is_empty());
+}
