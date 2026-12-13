@@ -2,7 +2,7 @@
 // See the file LICENSE for licensing terms.
 
 //! The shared Proof-of-AI conformance vectors, vendored from
-//! `luxfi/precompile` v0.19.28 `poai/testdata/vectors.json`. The Go precompile
+//! `luxfi/precompile` v0.19.35 `poai/testdata/vectors.json`. The Go precompile
 //! owns the file; this suite runs the same inputs and requires the same state
 //! diff, the same return bytes, the same gas and the same logs.
 
@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 const FILE: &str = include_str!("vectors/poai.json");
 const ATTESTERS: &str = include_str!("vectors/attesters.json");
 const ATTESTERS_PINNED: &str = "c2cad2749e817be75e7fc8da2d04042abe81858ce94ff40ecc551a4729e01ccf";
-const PINNED: &str = "77de204acdfe249c37da5b7aa1457fb111f610e15aef0b1cdbbf63e1f47c336c";
+const PINNED: &str = "584cd458675f44c3a21dc51d489fd5fa56112317972886e8e79e5a783c2f83c2";
 
 #[derive(Clone, Default)]
 struct Account {
@@ -275,4 +275,51 @@ fn caller(call: &Value) -> alloy_primitives::Address {
         .map_or(alloy_primitives::Address::ZERO, |s| {
             s.parse().expect("caller is an address")
         })
+}
+
+#[test]
+fn claim_replay_is_retired_for_any_input_and_mode() {
+    for input in [
+        &hex::decode("0f000000").unwrap()[..],
+        &hex::decode("0f00000000").unwrap()[..],
+        &[&hex::decode("0f000000").unwrap()[..], &[7u8; 96]].concat()[..],
+    ] {
+        for read_only in [false, true] {
+            let mut chain = Chain::default();
+            let out = poai::run(&mut chain, Address::ZERO, input, 1_000_000, read_only);
+            assert_eq!(out.result, Err(poai::Error::ReplayInGenesis));
+            assert_eq!(1_000_000 - out.gas, poai::exec::GAS_REPLAY);
+            assert!(chain.accounts.is_empty() && chain.logs.is_empty());
+            let out = poai::run(
+                &mut chain,
+                Address::ZERO,
+                input,
+                poai::exec::GAS_REPLAY - 1,
+                read_only,
+            );
+            assert_eq!(out.result, Err(poai::Error::OutOfGas));
+        }
+    }
+    assert_eq!(
+        poai::required_gas(&hex::decode("0f000000").unwrap()),
+        poai::exec::GAS_REPLAY
+    );
+}
+
+/// Go no longer pins this in the shared vectors (a chain with no PoAI state runs
+/// the legacy module there), so the Rust port pins its own: a mint on a chain
+/// with no PoAI config is refused ErrNotConfigured for 153,000 gas.
+#[test]
+fn a_mint_on_an_unconfigured_chain_is_not_configured() {
+    let mut chain = Chain::default();
+    let out = poai::run(
+        &mut chain,
+        Address::ZERO,
+        &hex::decode("0700000001").unwrap(),
+        10_000_000,
+        false,
+    );
+    assert_eq!(out.result, Err(poai::Error::NotConfigured));
+    assert_eq!(10_000_000 - out.gas, 153_000);
+    assert!(chain.accounts.is_empty() && chain.logs.is_empty());
 }
